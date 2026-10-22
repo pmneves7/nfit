@@ -9,6 +9,23 @@ from typing import Any
 COMPOSITE_CACHE_SIGNATURE_TAG = "event-scales-and-measured-background-replay-v2"
 LEGACY_COMPOSITE_CACHE_SIGNATURE_TAG = "event-user-masks-and-background-windows-v1"
 
+# Frozen serialized contracts, deliberately independent of current importer
+# defaults: changing a future importer must not expand this historical migration.
+_MACS_V2_OPTION_FIELDS = frozenset({
+    "stream", "monitor_target", "monitor_response", "monitor_reference_k_inv_angstrom",
+    "ki_kf_normalization", "higher_order_monitor_correction", "incident_filter",
+    "incident_energy_policy", "final_energy_policy", "incident_energy_override",
+    "final_energy_override", "a3_offset_deg", "ub_matrix", "apply_detector_efficiency",
+    "mask_misaligned_analyzers", "analyzer_alignment_tolerance_deg",
+    "detect_dead_analyzers", "dead_channel_min_nonzero_fraction", "masked_analyzer_channels",
+})
+_MACS_V3_INERT_OPTION_DEFAULTS = {
+    "vanadium_files": [], "vanadium_a4_mask_deg": 15.0,
+    "background_files": [], "background_delta_e_tolerance_meV": 0.05,
+    "background_method": "replay", "background_scale": 1.0,
+    "background_q_bin_width": 0.05,
+}
+
 
 def binning_signatures_match(saved: str | None, current: str) -> bool:
     """Compare saved identities using explicitly supported compatibility rules.
@@ -49,12 +66,12 @@ def binning_signatures_match(saved: str | None, current: str) -> bool:
 
 
 def composite_cache_signatures_match(saved: str | None, current: str) -> bool:
-    """Return whether a narrowly supported v1 event cache is valid as v2.
+    """Accept exact identities and narrowly supported numerical migrations.
 
-    Exact matches are accepted.  Legacy acceptance is limited to the known
-    eleven-field native-MDEvent signature and recursively applies the same
-    rules to child composites and group-backed backgrounds.  Unknown or
-    malformed payloads fail closed.
+    The native-MDEvent migration supports its known eleven-field signature
+    recursively through children and group backgrounds. The MACS migration
+    supports uncalibrated v2 reductions with unchanged scientific settings.
+    Unknown or malformed payloads fail closed.
     """
 
     if saved == current:
@@ -66,7 +83,104 @@ def composite_cache_signatures_match(saved: str | None, current: str) -> bool:
         present = json.loads(current)
     except (TypeError, ValueError):
         return False
-    return _legacy_composite_payload_matches(previous, present)
+    return (
+        _legacy_composite_payload_matches(previous, present)
+        or _legacy_macs_payload_matches(previous, present)
+    )
+
+
+def _legacy_macs_payload_matches(previous: Any, present: Any) -> bool:
+    """Keep uncalibrated MACS v2 results when only v3 schema fields changed.
+
+    MACS reduction v3 added optional vanadium calibration without changing the
+    uncalibrated calculation. Its new empty-file defaults and the later empty
+    background defaults are inert. Older composites also omitted the effective
+    run settings from their numerical record; reconstruct those settings from
+    each archived source's complete v2 options before accepting that omission.
+    """
+    if not (
+        isinstance(previous, list) and isinstance(present, list)
+        and len(previous) == len(present) == 12
+        and previous[0] == present[0] == COMPOSITE_CACHE_SIGNATURE_TAG
+        and previous[1] is present[1] is None
+        and previous[2] is present[2] is None
+        # Hierarchies and linked backgrounds require their own migrations.
+        and previous[8] == present[8] == []
+        and previous[11] == present[11] == []
+    ):
+        return False
+    if any(previous[index] != present[index] for index in (3, 5, 6, 7, 10)):
+        return False
+    try:
+        old_numerical, new_numerical = json.loads(previous[4]), json.loads(present[4])
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(old_numerical, dict) or not isinstance(new_numerical, dict):
+        return False
+    old_settings = old_numerical.pop("macs_reduction_settings", None)
+    new_settings = new_numerical.pop("macs_reduction_settings", None)
+    if old_numerical != new_numerical:
+        return False
+    old_runs, new_runs = previous[9], present[9]
+    if not (
+        isinstance(old_runs, list) and isinstance(new_runs, list) and old_runs
+        and isinstance(new_settings, list)
+        and len(old_runs) == len(new_runs) == len(new_settings)
+        and (old_settings is None or isinstance(old_settings, list)
+             and len(old_settings) == len(old_runs))
+    ):
+        return False
+    for index, (old_run, new_run) in enumerate(zip(old_runs, new_runs, strict=True)):
+        if not (
+            isinstance(old_run, list) and isinstance(new_run, list)
+            and len(old_run) == len(new_run) == 12
+            and old_run[:1] == new_run[:1] and old_run[2:] == new_run[2:]
+        ):
+            return False
+        old_source, new_source = old_run[1], new_run[1]
+        if not (
+            isinstance(old_source, list) and isinstance(new_source, list)
+            and len(old_source) == len(new_source) and len(old_source) in (7, 8)
+            and old_source[0] == new_source[0] == "source"
+            and old_source[:5] == new_source[:5] and old_source[4] == "macs"
+            and old_source[5] == 2 and new_source[5] == 3
+            and old_source[7:] == new_source[7:]
+        ):
+            return False
+        try:
+            old_options = _uncalibrated_macs_options(json.loads(old_source[6]))
+            new_options = _uncalibrated_macs_options(json.loads(new_source[6]))
+        except (TypeError, ValueError):
+            return False
+        if old_options is None or old_options != new_options:
+            return False
+        if _uncalibrated_macs_options(new_settings[index], config=True) != old_options:
+            return False
+        if old_settings is not None and (
+            _uncalibrated_macs_options(old_settings[index], config=True) != old_options
+        ):
+            return False
+    return True
+
+
+def _uncalibrated_macs_options(value: Any, *, config: bool = False) -> Any:
+    if not isinstance(value, dict):
+        return None
+    options = dict(value)
+    if config and options.pop("format", None) != "macs-step-nexus":
+        return None
+    for key, default in _MACS_V3_INERT_OPTION_DEFAULTS.items():
+        if key in options and options.pop(key) != default:
+            return None
+    # Every v2 scientific choice must be present and unchanged. Only the
+    # documented inactive defaults may be added; unknown fields fail closed.
+    if options.keys() != _MACS_V2_OPTION_FIELDS or options["stream"] not in ("spec", "diff"):
+        return None
+    # Both historical and current importers interpret these two representations
+    # as an empty manual analyzer mask. Other mask differences remain strict.
+    if options["masked_analyzer_channels"] == "":
+        options["masked_analyzer_channels"] = []
+    return options
 
 
 def _legacy_composite_payload_matches(previous: Any, present: Any) -> bool:

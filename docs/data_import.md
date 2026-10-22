@@ -268,6 +268,12 @@ again. Coordinate changes also reconstruct these small stepped point arrays.
 The public `set_reduction_settings` API and **Copy reduction recipe script**
 reproduce the same choices without Qt, DAVE or Mantid.
 
+Older uncalibrated MACS histogram caches remain reusable when their source
+identities, effective reduction settings, masks, weights, and output grid match.
+Compatibility checks reconstruct the reduction settings from the saved source
+options; they do not waive changes to scientific settings. Legacy caches with
+vanadium calibration or background file lists require a fresh reduction.
+
 Default detector sensitivity is equal across channels. Recorded
 `detectorEfficiency` factors are opt-in multiplicative corrections, intended
 only for validated calibration. Detector masks remain independent of this
