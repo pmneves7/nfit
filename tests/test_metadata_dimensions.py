@@ -129,7 +129,9 @@ def test_raw_background_composite_script_round_trip(tmp_path):
     exec(compile(script, "background.py", "exec"), namespace)
     output = namespace["run"]()
     np.testing.assert_allclose(output.signal.ravel(), [0, 0], atol=1e-10)
-    # Before combines two identical independent runs; subtraction adds their variances.
+    assert output.source_dependencies is not None
+    output.source_dependencies.validate_variances(output.errors**2, mask=output.mask)
+    # Before combines two identical independent runs, subtraction adds their variances.
     np.testing.assert_allclose(output.errors[..., 0], 2 * before.errors)
     np.testing.assert_allclose(output.errors[..., 1], 0)
 

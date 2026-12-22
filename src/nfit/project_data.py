@@ -1092,10 +1092,15 @@ def _viewer_view_signature(
         raise ValueError("background dataset dependency cycle")
     trail = _trail | {id(dataset)}
     config = rebin_config if rebin_config is not None else dataset_rebin_config(dataset)
+    versions = {"general_rebin_numerical_version": REBIN_NUMERICAL_VERSION}
+    if dataset.metadata.get("importer") == "macs_nexus":
+        from .macs_reduction import MACS_BINNING_VERSION
+
+        versions["macs_binning_version"] = MACS_BINNING_VERSION
     rebin = (
         json.dumps(
             {key: value for key, value in config.items() if key not in {"stale", "auto_rebin", "binning_enabled"}}
-            | {"general_rebin_numerical_version": REBIN_NUMERICAL_VERSION},
+            | versions,
             sort_keys=True, default=str,
         )
         if bool(config.get("enabled"))

@@ -142,13 +142,12 @@ def test_macs_replay_does_not_extrapolate_to_unmatched_energy(macs_groups):
         composite_dataset_data(root, node=sample, config_override=config)
 
 
-def test_macs_subtraction_rejects_untracked_sample_symmetry_copies(macs_groups):
-    from nfit.measurement_dependencies import SourceReplayRequired
-
+def test_macs_subtraction_tracks_sample_symmetry_copies(macs_groups):
     root, sample, _, _, config = macs_groups
     config["symmetry"] = {"mode": "space_group", "expression": "P -1"}
-    with pytest.raises(SourceReplayRequired, match="symmetry"):
-        composite_dataset_data(root, node=sample, config_override=config)
+    result = composite_dataset_data(root, node=sample, config_override=config)
+    assert result.source_dependencies is not None
+    result.source_dependencies.validate_variances(result.errors**2, mask=result.mask)
 
 
 def test_macs_replay_provenance_names_background_acquisitions(macs_groups):

@@ -6,6 +6,8 @@ import copy
 
 MACS_REDUCTION_FORMAT = "macs-step-nexus"
 MACS_REDUCTION_VERSION = 3
+# Invalidate previously independent symmetry copies and transposed square scans.
+MACS_BINNING_VERSION = 2
 MACS_DEFAULTS = {
     "monitor_target": 1_000_000.0,
     "monitor_response": "inverse_velocity",

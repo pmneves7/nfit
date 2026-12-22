@@ -72,7 +72,8 @@ def _scan_vector(value: np.ndarray | None, count: int, *, name: str) -> np.ndarr
 
 def _detector_array(value: np.ndarray, count: int, *, name: str) -> np.ndarray:
     array = np.asarray(value, dtype=float)
-    if array.shape == (20, count):
+    # Native NeXus rows are scan points, including ambiguous square scans.
+    if count != 20 and array.shape == (20, count):
         array = array.T
     if array.shape != (count, 20):
         raise ValueError(f"MACS {name} has shape {array.shape}; expected ({count}, 20)")
@@ -732,7 +733,8 @@ def import_macs_nexus(
         temperature=temp_points,
         metadata=metadata,
         normalization_denominator=normalization_denominator.ravel(),
-        measurement_payload={"event_signal_numerator": counts.ravel(),
+        measurement_payload={"source_row": np.arange(counts.size),
+                             "event_signal_numerator": counts.ravel(),
                              "event_variance_numerator": counts.ravel(),
                              "normalization_denominator": normalization_denominator.ravel(),
                              "num_events": counts.ravel()},

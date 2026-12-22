@@ -465,3 +465,12 @@ def test_local_macs_hh0_l_slice_matches_dave_hard_grid_arithmetic_binning():
     np.testing.assert_allclose(
         actual.binned_data_errs[occupied], expected_error[occupied]
     )
+
+
+def test_twenty_point_scan_preserves_detector_columns(tmp_path):
+    source = _write_macs_nexus(tmp_path / "square.ng0", points=20)
+    counts = np.arange(400).reshape(20, 20)
+    with h5py.File(source, "r+") as handle:
+        handle["entry/DAS_logs/specDetector/counts"][:] = counts
+    data = import_macs_nexus(source)
+    np.testing.assert_array_equal(data.measurement_payload["num_events"], counts.ravel())

@@ -1161,6 +1161,9 @@ def _macs_reduction_is_stale(dataset: DatasetEntry, data: Any) -> bool:
     from .macs_reduction import MACS_REDUCTION_VERSION
     from .macs_vanadium import vanadium_source_provenance
 
+    # Legacy 20-by-20 arrays may have swapped detector and scan dimensions.
+    if data.size == 400 and "source_row" not in (data.measurement_payload or {}):
+        return True
     if data.metadata.get("macs_reduction_version") != MACS_REDUCTION_VERSION:
         return True
     options = dataset.metadata.get("import_options", {})

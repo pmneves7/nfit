@@ -1049,12 +1049,14 @@ def _composite_cache_signature(
     if isinstance(node, DatasetGroup) and selected and all(
         dataset.metadata.get("importer") == "macs_nexus" for dataset in selected
     ):
+        from .macs_reduction import MACS_BINNING_VERSION
         from .macs_vanadium import vanadium_source_provenance
         from .reduction_recipes import effective_reduction_config
 
         macs_settings = [
             effective_reduction_config(node, dataset) for dataset in selected
         ]
+        numerical["macs_binning_version"] = MACS_BINNING_VERSION
         numerical["macs_reduction_settings"] = macs_settings
         calibration_files = [settings.get("vanadium_files", [])
                              if str(settings.get("stream", "spec")).lower() == "spec" else []
@@ -1843,8 +1845,18 @@ def _broadcast_background_over_metadata(
         return background
     shape = background.shape + (1,) * extra
     target_shape = target.shape
+    dependencies = background.source_dependencies
+    if dependencies is not None:
+        from .measurement_dependencies import project_source_dependencies
+
+        # A reference reused at several temperatures is one measurement.
+        inputs = np.broadcast_to(np.arange(background.signal.size).reshape(shape), target_shape)
+        dependencies = project_source_dependencies(
+            dependencies, inputs.ravel(), np.arange(inputs.size), np.ones(inputs.size), target_shape,
+        )
     return background.with_updates(
         axes=target.axes,
+        source_dependencies=dependencies,
         signal=np.broadcast_to(background.signal.reshape(shape), target_shape),
         errors=np.broadcast_to(background.errors.reshape(shape), target_shape),
         mask=np.broadcast_to(background.mask.reshape(shape), target_shape),
@@ -2324,7 +2336,13 @@ def _apply_composite_backgrounds(
             scale=background.scale,
             interpolation=background.interpolation,
         )
-        if cancels_self:
+        if result.source_dependencies is not None:
+            # Signed source coefficients already handle self-subtraction.
+            # Preserve the original error where simple variance inversion fails.
+            independent = before_subtraction.errors**2 + (background.scale * source_data.errors)**2
+            affected = ~result.mask & ~np.isclose(result.errors**2, independent, rtol=1e-12, atol=0.)
+            result = record_background_original_exceptions(result, before_subtraction, affected)
+        elif cancels_self:
             # Identical observations are fully correlated: Var(X - X) = 0.
             result = result.with_updates(
                 signal=np.where(result.mask, np.nan, 0.0),
@@ -3362,6 +3380,7 @@ def _composite_point_data(
         },
         progress_callback=progress_callback,
         retained_counts=np.concatenate(count_parts) if count_parts else None,
+        counting_sources=[data for _, data in scientific_sources] if count_parts else (),
     )
 
 

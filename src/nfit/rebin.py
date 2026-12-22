@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -975,71 +976,78 @@ class NDRebin:
         bd_sum, err_sum, norm_sum, ns_sum = self._empty_accumulators(size)
 
         for start, stop in self._batch_ranges(fractional=True):
-            valid_inds = self.bin_inds[start:stop].copy()
-            valid_inds[:, self._fractional_axes] -= 0.5
-            valid_inds[:, ~self._fractional_axes] = np.floor(
-                valid_inds[:, ~self._fractional_axes]
-            )
-            valid = ~np.isnan(valid_inds).any(axis=1)
-            if not np.any(valid):
-                self._emit_progress(stop)
-                continue
-            valid_inds = valid_inds[valid]
-            point_indices = np.arange(start, stop, dtype=int)[valid]
-            partial_weights = np.ones(valid_inds.shape, dtype=float)
-            partial_weights[:, self._fractional_axes] = (
-                1.0 - np.mod(valid_inds[:, self._fractional_axes], 1)
-            )
-            edge_masks = [
-                ~np.logical_or(
-                    valid_inds[:, ind] < 0,
-                    valid_inds[:, ind] > num_bins[ind] - 1,
-                )
-                for ind in range(self.Ndims)
-            ]
-
-            fractional_dimensions = np.flatnonzero(self._fractional_axes & (num_bins > 1))
-            for fractional_offsets in product(
-                (0, 1), repeat=fractional_dimensions.size
-            ):
-                offsets = np.zeros(self.Ndims, dtype=int)
-                offsets[fractional_dimensions] = fractional_offsets
-                contribution_valid = np.ones(valid_inds.shape[0], dtype=bool)
-                spatial_weights = np.ones(valid_inds.shape[0], dtype=float)
-                contribution_inds = np.empty(valid_inds.shape, dtype=int)
-                for ind, offset in enumerate(offsets):
-                    if not self._fractional_axes[ind]:
-                        contribution_inds[:, ind] = valid_inds[:, ind].astype(int)
-                        continue
-                    edge_mask = edge_masks[ind]
-                    if offset:
-                        contribution_valid &= edge_mask
-                        spatial_weights *= 1.0 - partial_weights[:, ind]
-                        dim_inds = valid_inds[:, ind] + 1.0
-                    else:
-                        spatial_weights *= np.where(edge_mask, partial_weights[:, ind], 1.0)
-                        dim_inds = valid_inds[:, ind]
-                    dim_inds = np.clip(dim_inds, 0.0, float(num_bins[ind] - 1))
-                    contribution_inds[:, ind] = dim_inds.astype(int)
-                contribution_valid &= spatial_weights != 0.0
-                if not np.any(contribution_valid):
-                    continue
-                flat_idx = np.ravel_multi_index(
-                    contribution_inds[contribution_valid].T,
-                    dims=tuple(num_bins),
-                )
+            for flat_idx, points, weights in self._fractional_assignments(start, stop):
                 self._accumulate_contributions(
-                    flat_idx,
-                    point_indices[contribution_valid],
-                    spatial_weights[contribution_valid],
-                    bd_sum,
-                    err_sum,
-                    norm_sum,
-                    ns_sum,
+                    flat_idx, points, weights, bd_sum, err_sum, norm_sum, ns_sum,
                 )
             self._emit_progress(stop)
 
         self._store_accumulators(bd_sum, err_sum, norm_sum, ns_sum)
+
+    def projected_assignments(self, coordinates):
+        """Replay a projected batch on this resolved grid without changing the histogram."""
+        grid = copy.copy(self)
+        grid.coords_flat = coordinates
+        grid.Nvals = len(coordinates)
+        grid._create_bin_inds()
+        yield from grid._fractional_assignments(0, grid.Nvals)
+
+    def _fractional_assignments(self, start, stop):
+        """Yield flat output bins, input rows and spatial weights for mixed axes."""
+        num_bins = np.asarray(self.num_bins, dtype=int)
+        valid_inds = self.bin_inds[start:stop].copy()
+        valid_inds[:, self._fractional_axes] -= 0.5
+        valid_inds[:, ~self._fractional_axes] = np.floor(
+            valid_inds[:, ~self._fractional_axes]
+        )
+        valid = ~np.isnan(valid_inds).any(axis=1)
+        if not np.any(valid):
+            return
+        valid_inds = valid_inds[valid]
+        point_indices = np.arange(start, stop, dtype=int)[valid]
+        partial_weights = np.ones(valid_inds.shape, dtype=float)
+        partial_weights[:, self._fractional_axes] = (
+            1.0 - np.mod(valid_inds[:, self._fractional_axes], 1)
+        )
+        edge_masks = [
+            ~np.logical_or(
+                valid_inds[:, ind] < 0,
+                valid_inds[:, ind] > num_bins[ind] - 1,
+            )
+            for ind in range(self.Ndims)
+        ]
+
+        fractional_dimensions = np.flatnonzero(self._fractional_axes & (num_bins > 1))
+        for fractional_offsets in product(
+            (0, 1), repeat=fractional_dimensions.size
+        ):
+            offsets = np.zeros(self.Ndims, dtype=int)
+            offsets[fractional_dimensions] = fractional_offsets
+            contribution_valid = np.ones(valid_inds.shape[0], dtype=bool)
+            spatial_weights = np.ones(valid_inds.shape[0], dtype=float)
+            contribution_inds = np.empty(valid_inds.shape, dtype=int)
+            for ind, offset in enumerate(offsets):
+                if not self._fractional_axes[ind]:
+                    contribution_inds[:, ind] = valid_inds[:, ind].astype(int)
+                    continue
+                edge_mask = edge_masks[ind]
+                if offset:
+                    contribution_valid &= edge_mask
+                    spatial_weights *= 1.0 - partial_weights[:, ind]
+                    dim_inds = valid_inds[:, ind] + 1.0
+                else:
+                    spatial_weights *= np.where(edge_mask, partial_weights[:, ind], 1.0)
+                    dim_inds = valid_inds[:, ind]
+                dim_inds = np.clip(dim_inds, 0.0, float(num_bins[ind] - 1))
+                contribution_inds[:, ind] = dim_inds.astype(int)
+            contribution_valid &= spatial_weights != 0.0
+            if not np.any(contribution_valid):
+                continue
+            flat_idx = np.ravel_multi_index(
+                contribution_inds[contribution_valid].T,
+                dims=tuple(num_bins),
+            )
+            yield flat_idx, point_indices[contribution_valid], spatial_weights[contribution_valid]
 
     def _output_peak_memory(self) -> int:
         """Bound output arrays, finalization, and the selected worker scratch."""

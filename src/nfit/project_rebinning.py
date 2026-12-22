@@ -2317,6 +2317,7 @@ def _rebin_point_data(
             "weighted_by_normalization_denominator": normalization_weighted,
         },
         progress_callback=progress_callback,
+        counting_sources=(data,) if counting else (),
         retained_counts=(source.measurement_payload or {}).get("num_events") if counting else None,
     )
 
@@ -2401,6 +2402,7 @@ def _point_data_histogram(
     metadata_updates: Mapping[str, Any] | None = None,
     progress_callback: Any | None = None,
     retained_counts: np.ndarray | None = None,
+    counting_sources=(),
 ) -> MDHistoData:
     """Bin physical HKLE plus optional metadata coordinates into a histogram."""
 
@@ -2542,12 +2544,15 @@ def _point_data_histogram(
             unit="arbitrary normalization units",
         )
         metadata["normalization_denominator"] = normalization_output
+    output_errors = np.asarray(result.binned_data_errs, dtype=float)
+    dependencies = None
     events = np.asarray(result.n_samples, dtype=float)
     if counting:
         if data_weights is None:
             raise ValueError("Counting point histograms require explicit known exposure weights")
-        channels, events = counting_point_channels(result, physical_coordinates, retained_counts,
-                                                   symmetry, kwargs, metadata)
+        channels, events, dependencies, output_errors = counting_point_channels(
+            result, physical_coordinates, retained_counts, symmetry, kwargs, metadata, counting_sources,
+        )
         auxiliary_channels.update(channels)
         metadata["rebin"]["measurement_estimator"] = "exposure_pool"
     if progress_callback is not None:
@@ -2608,7 +2613,8 @@ def _point_data_histogram(
             )
         ),
         signal=np.asarray(result.binned_data, dtype=float),
-        errors=np.asarray(result.binned_data_errs, dtype=float),
+        errors=output_errors,
+        source_dependencies=dependencies,
         mask=np.asarray(mask, dtype=bool),
         num_events=events,
         coordinate_system=coordinate_system,

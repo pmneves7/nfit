@@ -1368,8 +1368,19 @@ and within-bin variation of the physical response are separate assumptions.
 With fractional coefficient $\alpha_{jb}$ for observation $j$ in bin $b$, retain
 $C_b=\sum_j\alpha_{jb}n_j$, $V_b=\sum_j\alpha_{jb}^2 n_j$ and
 $D_b=\sum_j\alpha_{jb}d_j$. Report $C_b/D_b$ and $\sqrt{V_b}/D_b$ as a local
-weighted estimator, without claiming independent integer Poisson bins or
-retaining neighboring-bin covariance. DIFF's $E_f=E_i$ convention remains an
+weighted estimator. Here $\alpha_{jb}$ is the **sum** of the weights of all
+distinct symmetry images of reading $j$ reaching cell $b$. The reading has
+one fluctuation, even when several images enter a single cell. Fractional
+and symmetry-expanded MACS point histograms retain sparse source coefficients
+so that $\mathrm{Cov}(I_b,I_c)=\sum_j \alpha_{jb}\alpha_{jc}n_j/(D_bD_c)$
+for unscaled counting data. Combining split cells in a profile or aligned
+coarsening therefore restores the original count error. These cells cannot
+be used as independent integer Poisson bins. If the source coefficients
+exceed the available memory, reduce the grid or input range.
+
+Native MACS detector arrays are point-major, including 20-point scans.
+Rebuild cached MACS binnings made before 0.130.3 to obtain these errors.
+DIFF's $E_f=E_i$ convention remains an
 elastic coordinate approximation for unanalysed scattering.
 
 ### MACS vanadium energy-scan calibration
@@ -1440,10 +1451,10 @@ prevents artificial statistical improvement. Sparse source sensitivities retain
 this covariance without a dense bin-by-bin matrix. Sample and background use
 the same monitor/intensity convention. For independent sample intensity $S_b$
 and fixed dimensionless link scale $s$, the result is $S_b-sB_b$, with variance
-$\operatorname{Var}(S_b)+s^2\operatorname{Var}(B_b)$. The initial MACS composite
-implementation uses unsymmetrized physical sample bins so their independent
-counting variances can be represented without assuming independence between
-fractional or symmetry copies.
+$\operatorname{Var}(S_b)+s^2\operatorname{Var}(B_b)$. The MACS measured-background
+projector requires physical sample bins. Symmetry-expanded sample bins
+retain their shared original counts. Fractional sample grids require a
+matching background projector and are rejected by this subtraction path.
 
 
 ### MACS energy-series background estimator

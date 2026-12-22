@@ -44,6 +44,15 @@ def _signatures(tmp_path, *, stream="spec"):
     return root, sample, config, _legacy_signature(current), current
 
 
+def test_previous_macs_binning_without_shared_count_propagation_is_stale(tmp_path):
+    *_, current = _signatures(tmp_path)
+    previous = json.loads(current)
+    numerical = json.loads(previous[4])
+    numerical.pop("macs_binning_version")
+    previous[4] = json.dumps(numerical, sort_keys=True)
+    assert not binning_signatures_match(json.dumps(previous), current)
+
+
 @pytest.mark.parametrize("stream", ["spec", "diff"])
 @pytest.mark.parametrize("settings", [False, True])
 def test_uncalibrated_v2_macs_signature_reconstructs_effective_settings(

@@ -55,14 +55,14 @@ def prepare_macs_background_sample(target, *, source_signature):
     """Track independent sample bins for a nonfractional MACS subtraction.
 
     Original sample primitives cannot span multiple bins under nearest physical
-    assignment without symmetry. Fractional or symmetry-derived bins require
-    their original sample sensitivities and are deliberately rejected here.
+    assignment without symmetry. Symmetry requires tracked sample sensitivities.
+    The measured-background projector still uses hard bin edges.
     """
-    if target.source_dependencies is not None:
-        return target
     reduction = target.metadata.get("measurement_reduction", {})
     if reduction.get("assignment") != "nearest_physical_bin":
         raise SourceReplayRequired("MACS subtraction requires original sample sensitivities for fractional or untracked binning")
+    if target.source_dependencies is not None:
+        return target
     operations = _target_symmetry(target)
     if len(operations) != 1 or not np.array_equal(operations[0], np.eye(3)):
         raise SourceReplayRequired("MACS subtraction requires original sample sensitivities for symmetry-expanded bins")

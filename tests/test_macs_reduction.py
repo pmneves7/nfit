@@ -89,10 +89,55 @@ def test_fractional_count_variance_and_final_coarsening(tmp_path):
     np.testing.assert_allclose(v.ravel()[:2], [2.25, 2.25])
     np.testing.assert_allclose(n.ravel()[:2], data.normalization_denominator[0] * .5)
     assert "poisson_count_model" not in result.metadata
-    # Whole-cell profiles retain the pooled estimator and diagonal variance.
+    # Recombining both halves must recover the original fluctuation.
     merged = coarsen_measurement_histogram(result, [axis.values[[0, -1]] for axis in result.axes])
     assert merged.signal.item() == pytest.approx(data.intensity[0])
-    assert merged.errors.item() == pytest.approx(data.sigma[0]/np.sqrt(2))
+    assert merged.errors.item() == pytest.approx(data.sigma[0])
+    assert selected_event_statistics(merged)[1].item() == pytest.approx(9.)
+
+    from nfit.measurement_profiles import prepare_measurement_profile
+
+    view = {**result.metadata, "source_dependencies": result.source_dependencies,
+            **{name: channel.values for name, channel in result.auxiliary_channels.items()}}
+    profile = prepare_measurement_profile(
+        view, result.signal, result.errors, selected=~result.mask,
+        indices=np.zeros(result.shape, dtype=int), edges=[0., 1.],
+    )
+    assert profile.data.errors.item() == pytest.approx(data.sigma[0])
+
+    from nfit.analysis.artifacts import _payload, dataset_artifact_from_payload
+    from nfit.measurement_regions import estimate_measurement_region
+    from nfit.plotting_core import MDHistoSliceViewer
+
+    restored = dataset_artifact_from_payload(_payload(result))
+    viewer = MDHistoSliceViewer(restored, x_dim=1, y_dim=2, integrate=True)
+    viewer.selections[0] = tuple(restored.axes[0].values[[0, -1]])
+    assert viewer.slice_arrays()["errors"].item() == pytest.approx(data.sigma[0])
+    # Both halves have identical fluctuations, so a difference cancels.
+    weights = np.zeros(result.shape)
+    weights.ravel()[:2] = [1., -1.]
+    contrast = estimate_measurement_region(restored.signal, restored.errors, weights=weights,
+        source_dependencies=restored.source_dependencies)
+    assert contrast.variance == pytest.approx(0.)
+
+
+@pytest.mark.parametrize("fractional", [False, True])
+def test_shared_symmetry_copies_preserve_one_count_error(tmp_path, fractional):
+    source = _write_macs_nexus(tmp_path / "scan.ng0")
+    data = import_macs_nexus(source).subset(np.arange(480) == 0)
+    data = data.with_updates(H=np.array([.25]), K=np.array([0.]), L=np.array([0.]), E=np.array([0.]))
+    config = _single_cell_config()
+    config["symmetry"] = {"mode": "space_group", "expression": "P -1"}
+    if fractional:
+        config["axes"][0].update(lower=-.5, upper=.5, mode="step", step_size=.5, fractional=True)
+        config["fractional_axes"] = [True, False, False, False]
+    result = _rebin_point_data(data, config)
+    assert result.source_dependencies is not None
+    np.testing.assert_allclose(result.errors[~result.mask], data.sigma[0])
+    assert np.nansum(result.num_events) == pytest.approx(18.)
+    merged = coarsen_measurement_histogram(result, [axis.values[[0, -1]] for axis in result.axes])
+    assert merged.errors.item() == pytest.approx(data.sigma[0])
+    assert selected_event_statistics(merged)[1].item() == pytest.approx(36.)
 
 
 def test_higher_order_model_respects_filter_logs_and_unknown_states(tmp_path):
