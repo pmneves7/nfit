@@ -16,6 +16,7 @@ from threading import RLock
 
 import numpy as np
 
+from .dgs_normalization import accepted_energies
 from .event_bin_indices import flat_bin_indices
 from .histogram_statistics import (
     EVENT_STATISTICS_KEY,
@@ -86,6 +87,19 @@ def background_replay_source_recipe(
         if flags not in exclusions:
             exclusions.append(flags)
         exclusion_indices.append(exclusions.index(flags))
+    # Repeated angles often share exactly the same per-detector TOF gate.
+    # Keep a single copy of each table in the existing replay recipe.
+    tables, lookup, windows = [], {}, []
+    for _, bounds in transforms:
+        bounds = np.asarray(bounds, dtype=float)
+        if bounds.ndim == 1:
+            windows.append(bounds.tolist())
+        else:
+            key = bounds.tobytes()
+            if key not in lookup:
+                lookup[key] = len(tables)
+                tables.append(bounds.tolist())
+            windows.append(lookup[key])
     recipe = {"source_file": path, "file_identity": _file_identity(path),
             "source_lineage_ids": list(tracked_source_ids(source)),
             "workspace_path": workspace_path, "event_shape": list(shape),
@@ -93,10 +107,12 @@ def background_replay_source_recipe(
             "experiment_index": int(source.metadata.get("mdevent_experiment_index", 0)),
             "frame": frame, "goniometer": np.asarray(gonio).tolist(),
             "transforms": [np.asarray(inverse).tolist() for inverse, _ in transforms],
-            "energy_bounds": [np.asarray(bounds).tolist() for _, bounds in transforms],
+            "energy_bounds": windows,
             "weights": np.asarray(weights).tolist(), "detector_ids": ids.tolist(),
             "acceptance": acceptance, "acceptance_indices": acceptance_indices,
             "exclusions": exclusions, "exclusion_indices": exclusion_indices}
+    if tables:
+        recipe["detector_energy_bounds"] = tables
     if raw_dgs_config is not None:
         from .reduction_recipes import reduction_settings_schema
         recipe.update(source_format="raw-direct-geometry-nexus",
@@ -503,7 +519,10 @@ def _projection_variance(data, payload, selected, indices, weights, bins, progre
             ids = np.asarray(source["detector_ids"], np.int64)
             accepted = [_unpack(mask, len(ids)) for mask in source["acceptance"]]
             excluded = [_unpack(mask, size) for mask in source["exclusions"]]
-            prepared.append((source, coefficient, ids, accepted, excluded))
+            tables = [np.asarray(table, float) for table in source.get("detector_energy_bounds", [])]
+            windows = [tables[window] if isinstance(window, int) else window
+                       for window in source["energy_bounds"]]
+            prepared.append((source, coefficient, ids, accepted, excluded, windows))
         digest = hashlib.sha256()
         source_group, source_entry = replay_group(terms[0][0])
         with open_event_stream(source_group, source_entry, rows=rows) as (_gonio, event_shape, event_dtype, blocks):
@@ -517,7 +536,7 @@ def _projection_variance(data, payload, selected, indices, weights, bins, progre
                 # Each original event remains one primitive even when multiple
                 # replay terms or sample angles use it with different signs.
                 locations, coefficients = [], []
-                for source, coefficient, ids, accepted, excluded in prepared:
+                for source, coefficient, ids, accepted, excluded, windows in prepared:
                     belongs = block[:, 2].astype(np.int64) == source["experiment_index"]
                     if np.any(belongs & (block[:, 3] != 0)):
                         raise SourceReplayRequired("Background replay requires one goniometer per experiment")
@@ -525,11 +544,11 @@ def _projection_variance(data, payload, selected, indices, weights, bins, progre
                     if source["frame"] == "QSample":
                         lab = lab @ np.asarray(source["goniometer"]).T
                     for column, (inverse, bounds, weight) in enumerate(zip(
-                        source["transforms"], source["energy_bounds"], source["weights"], strict=True,
+                        source["transforms"], windows, source["weights"], strict=True,
                     )):
                         coordinates = np.column_stack((lab @ np.asarray(inverse).T, block[:, 8]))
                         flat = flat_bin_indices(coordinates, edges, shape)
-                        valid = belongs & (flat >= 0) & (block[:, 8] >= bounds[0]) & (block[:, 8] <= bounds[1])
+                        valid = belongs & (flat >= 0) & accepted_energies(block[:, 8], bounds, ids, block[:, 4])
                         accepted_ids = ids[accepted[source["acceptance_indices"][column]]]
                         valid &= np.isin(block[:, 4].astype(np.int64), accepted_ids)
                         exclusion = excluded[source["exclusion_indices"][column]]

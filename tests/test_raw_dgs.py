@@ -120,6 +120,13 @@ def test_hyspec_crop_cache_and_reduction_settings_use_the_same_raw_events(tmp_pa
                "lower": [-10., -10., -10., -19.], "upper": [10., 10., 10., 19.8]}
     cropped = bin_raw_dgs_group(group, **options)
     assert cropped.num_events.sum() == 1
+    # The accepted flight path ends partway through the last energy cell.
+    time = upper - TOF_US_PER_M_SQRT_MEV * 40.803 / np.sqrt(20.)
+    cutoff = 20. - (TOF_US_PER_M_SQRT_MEV * 4.5 / time)**2
+    assert 19. < cutoff < 19.8
+    full = cropped.metadata["normalization_denominator"].sum()
+    powder = bin_raw_dgs_powder_group(group, lower=[0., -19.], upper=[10., 19.8], num_bins=[1, 1])
+    np.testing.assert_allclose(powder.metadata["normalization_denominator"].sum(), full)
     dataset = group.datasets[0]
     with dataset._raw_dgs_reduction_cache.open() as archive:
         header = json.loads(str(archive["header_json"].item()))
@@ -133,6 +140,8 @@ def test_hyspec_crop_cache_and_reduction_settings_use_the_same_raw_events(tmp_pa
     set_reduction_settings(group, {"hyspec_tof_crop": False})
     uncropped = bin_raw_dgs_group(group, **options)
     assert uncropped.num_events.sum() == 2
+    np.testing.assert_allclose(full / uncropped.metadata["normalization_denominator"].sum(),
+                               (cutoff + 19.) / 38.8, rtol=2e-6)
     assert uncropped.metadata["reduced_event_cache"]["misses"] == 1
 
 
@@ -698,7 +707,8 @@ def test_raw_dgs_empty_observation_retains_zero_variance_and_exposure(monkeypatc
     assert not result.mask.item()
 
 
-def test_monitor_fit_discovers_non_sequoia_monitor_names(tmp_path):
+@pytest.mark.parametrize("units, factor", [("us", 1.), ("nanoseconds", 1000.)])
+def test_monitor_fit_discovers_non_sequoia_monitor_names(tmp_path, units, factor):
     h5py = pytest.importorskip("h5py")
     source = tmp_path / "CNCS_1.nxs.h5"
     energy, t0 = 20.0, 7.0
@@ -718,9 +728,10 @@ def test_monitor_fit_discovers_non_sequoia_monitor_names(tmp_path):
             ("upstream_monitor", "downstream_monitor"), distances, strict=True
         ):
             centre = t0 + TOF_US_PER_M_SQRT_MEV * distance / np.sqrt(energy)
-            entry.create_group(name).create_dataset(
-                "event_time_offset", data=np.repeat(centre, 200)
+            offsets = entry.create_group(name).create_dataset(
+                "event_time_offset", data=np.repeat(centre * factor, 200)
             )
+            offsets.attrs["units"] = units
     with h5py.File(source, "r") as handle:
         fitted_energy, fitted_t0 = _monitor_ei_t0(handle["entry"], energy)
     assert fitted_energy == pytest.approx(energy, rel=2e-3)
@@ -1074,3 +1085,23 @@ def test_raw_dgs_duplicate_task_pooling_preserves_full_histogram(
     np.testing.assert_allclose(actual.metadata["normalization_denominator"], reference.metadata["normalization_denominator"], rtol=1e-12, atol=0)
     np.testing.assert_allclose(actual.signal, reference.signal, rtol=1e-12, atol=0)
     np.testing.assert_allclose(actual.errors, reference.errors, rtol=1e-12, atol=0)
+
+
+def test_raw_dgs_time_offset_unit_conversion_and_validation(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "offsets.nxs.h5"
+    _write_raw_dgs(path)
+    def reduce_events():
+        return bin_raw_dgs_group(raw_dgs_dataset_group([path]), lower=[-20.]*4,
+                                 upper=[20.]*4, num_bins=[1]*4, vectors=np.eye(4))
+    baseline = reduce_events()
+    assert baseline.num_events.item() == 1
+    with h5py.File(path, "r+") as handle:
+        times = handle["entry/bank1_events/event_time_offset"]
+        times.attrs["units"] = b"ns"
+        times[:] = times[:] * 1000.
+    np.testing.assert_allclose(reduce_events().signal, baseline.signal)
+    with h5py.File(path, "r+") as handle:
+        handle["entry/bank1_events/event_time_offset"].attrs["units"] = "ticks"
+    with pytest.raises(ValueError, match="event_time_offset units"):
+        reduce_events()

@@ -32,6 +32,10 @@ from .dgs_binning import (
 from .dgs_event_accumulation import accumulate_projected_dgs_events
 from .dgs_normalization import (
     DEFAULT_TRAJECTORY_ENERGY_POLICY,
+    accepted_energies,
+    detector_bounds,
+    mdevent_energy_bounds,
+    trajectory_limits,
     validated_trajectory_energy_policy,
 )
 from .dgs_reduction_policy import (
@@ -165,6 +169,45 @@ def is_mdevent_file(path: str | Path) -> bool:
         return False
 
 
+def _validate_q_convention(workspace):
+    # Older Inelastic workspaces omit this attribute. Never infer a sign
+    # reversal from an event distribution or the shape of a requested cut.
+    value = np.asarray(workspace.attrs.get("QConvention", "Inelastic")).item()
+    if isinstance(value, bytes):
+        value = value.decode()
+    if str(value).strip().lower() != "inelastic":
+        raise ValueError(f"Unsupported MDEvent QConvention {value!r}. Re-export with Inelastic (ki - kf).")
+
+
+def _event_windows(workspace, indices):
+    """Resolve once per run, including for groups restored from older projects."""
+    _validate_q_convention(workspace)
+    windows = {}
+    for index in indices:
+        experiment = workspace[f"experiment{index}"]
+        ids = experiment["instrument/physical_detectors/detector_number"]
+        bounds = mdevent_energy_bounds(experiment, ids.size)
+        windows[index] = (bounds, None if bounds.ndim == 1 else np.asarray(ids))
+    return windows
+
+
+def _filter_event_windows(block, windows):
+    if not len(block):
+        return block
+    bounds, _ = next(iter(windows.values()))
+    if bounds.ndim == 1 and all(np.array_equal(b, bounds) for b, _ in windows.values()):
+        keep = accepted_energies(block[:, 8], bounds, None, None)
+        return block if keep.all() else block[keep]
+    # Group once per event batch instead of rescanning it for each rotation.
+    runs = block[:, 2].astype(np.int64)
+    order = np.argsort(runs, kind="stable")
+    keep = np.zeros(len(block), bool)
+    for rows in np.split(order, np.flatnonzero(np.diff(runs[order])) + 1):
+        bounds, ids = windows[runs[rows[0]]]
+        keep[rows] = accepted_energies(block[rows, 8], bounds, ids, block[rows, 4])
+    return block if keep.all() else block[keep]
+
+
 def inspect_mdevent_workspace(
     path: str | Path,
     workspace_path: str = "/MDEventWorkspace",
@@ -176,6 +219,7 @@ def inspect_mdevent_workspace(
     source = Path(path)
     with h5py.File(source, "r") as handle:
         workspace = handle[workspace_path]
+        _validate_q_convention(workspace)
         dimensions = tuple(_parse_dimension(workspace.attrs[f"dimension{i}"]) for i in range(int(_scalar(workspace["dimensions"]))))
         names = sorted(
             (name for name in workspace if re.fullmatch(r"experiment\d+", name)),
@@ -338,6 +382,7 @@ def load_mdevent_run_points(
     transform = np.linalg.inv(2.0 * np.pi * ub)
     pieces: list[np.ndarray] = []
     with h5py.File(source, "r") as handle:
+        windows = _event_windows(handle[info.workspace_path], [experiment_index])
         events = handle[f"{info.workspace_path.strip('/')}/event_data/event_data"]
         total = int(events.shape[0])
         if progress_callback is not None:
@@ -354,7 +399,7 @@ def load_mdevent_run_points(
             block = np.asarray(events[start:stop, :], dtype=float)
             selected = block[:, EVENT_COLUMNS["experiment_index"]].astype(np.int64) == experiment_index
             if np.any(selected):
-                pieces.append(block[selected])
+                pieces.append(_filter_event_windows(block[selected], windows))
             if progress_callback is not None:
                 progress_callback(
                     {
@@ -565,6 +610,7 @@ def bin_mdevent_group(
         wanted = {int(dataset.metadata["mdevent_experiment_index"]): dataset for dataset in source_runs}
         with h5py.File(source, "r") as handle:
             values = handle[f"{config['workspace_path'].strip('/')}/event_data/event_data"]
+            windows = _event_windows(handle[config["workspace_path"]], wanted)
             run_masks = mdevent_run_masks(group, wanted, load_detector_normalization)
             batch_rows = max(1, min(1_000_000, int(max_batch_bytes) // (9 * 8 * 3)))
             for start in range(0, values.shape[0], batch_rows):
@@ -573,7 +619,7 @@ def bin_mdevent_group(
                 keep = np.isin(block[:, 2].astype(np.int64), list(wanted))
                 if np.any(keep):
                     chosen = block[keep]
-                    chosen = filter_mdevent_masks(chosen, run_masks)
+                    chosen = _filter_event_windows(filter_mdevent_masks(chosen, run_masks), windows)
                     if chosen.size:
                         signal_factors, active_runs = _event_run_signal_factors(
                             wanted, chosen[:, 2].astype(np.int64)
@@ -782,12 +828,13 @@ def mdevent_coordinate_bounds(
         }
         run_masks = mdevent_run_masks(group, wanted, load_detector_normalization)
         with h5py.File(source_name, "r") as handle:
+            windows = _event_windows(handle[config["workspace_path"]], wanted)
             values = handle[f"{config['workspace_path'].strip('/')}/event_data/event_data"]
             for start in range(0, values.shape[0], batch_rows):
                 stop = min(start + batch_rows, values.shape[0])
                 block = np.asarray(values[start:stop], dtype=float)
                 block = block[np.isin(block[:, 2].astype(np.int64), list(wanted))]
-                block = filter_mdevent_masks(block, run_masks)
+                block = _filter_event_windows(filter_mdevent_masks(block, run_masks), windows)
                 if block.size:
                     if powder:
                         # Stored QSample event coordinates are physical
@@ -936,6 +983,7 @@ def bin_mdevent_powder_group(
             values = handle[
                 f"{config['workspace_path'].strip('/')}/event_data/event_data"
             ]
+            windows = _event_windows(handle[config["workspace_path"]], wanted)
             run_masks = mdevent_run_masks(group, wanted, load_detector_normalization)
             batch_rows = max(
                 1, min(1_000_000, int(max_batch_bytes) // (9 * 8 * 3))
@@ -949,7 +997,7 @@ def bin_mdevent_powder_group(
                 )
                 if np.any(keep):
                     chosen = block[keep]
-                    chosen = filter_mdevent_masks(chosen, run_masks)
+                    chosen = _filter_event_windows(filter_mdevent_masks(chosen, run_masks), windows)
                     if chosen.size:
                         signal_factors, active_runs = _event_run_signal_factors(
                             wanted,
@@ -1312,6 +1360,7 @@ def _trajectory_payloads(
         source_datasets = [dataset for dataset in datasets if str(dataset.metadata["source_file"]) == source_text]
         with h5py.File(source_text, "r") as handle:
             workspace = handle[config["workspace_path"]]
+            _validate_q_convention(workspace)
             for dataset in source_datasets:
                 detector_norm, detector_mask = run_calibrations(group, dataset, load_detector_normalization, calibration_payloads)
                 index = int(dataset.metadata["mdevent_experiment_index"])
@@ -1328,7 +1377,7 @@ def _trajectory_payloads(
                     * float(dataset.fit_weight)
                 )
                 ei = trajectory_energies[dataset.id]
-                original_bounds = np.asarray(experiment["logs/processed_histogram_bins/value"][()], dtype=float)
+                original_bounds = mdevent_energy_bounds(experiment, detector_ids.size)
                 gonio = _read_goniometer_matrix(experiment)
                 ub = np.asarray(config["ub_matrix"], dtype=float)
                 canonical_inverse = np.linalg.inv(gonio @ (2.0 * np.pi * ub))
@@ -1478,7 +1527,7 @@ def _trajectory_normalization_from_payloads(
                     solid,
                     np.asarray([payload[0] for payload in batch]),
                     np.asarray([payload[1] for payload in batch]),
-                    np.asarray([payload[2] for payload in batch]),
+                    trajectory_limits([payload[2] for payload in batch], theta.size),
                     np.asarray([payload[3] for payload in batch]),
                     *edge_arrays,
                     shape_array,
@@ -1533,7 +1582,7 @@ def _trajectory_normalization_from_payloads(
                 inverse,
                 direction[detector_index],
                 ei,
-                original_bounds,
+                detector_bounds(original_bounds, detector_index),
                 charge * solid[detector_index],
                 mantid_precision=mantid_precision,
             )
@@ -1632,7 +1681,7 @@ def _trajectory_powder_background_projection(
                     solid,
                     np.asarray([payload[0] for payload in batch]),
                     np.asarray([payload[1] for payload in batch]),
-                    np.asarray([payload[2] for payload in batch]),
+                    trajectory_limits([payload[2] for payload in batch], theta.size),
                     np.asarray([payload[3] for payload in batch]),
                     *[np.asarray(edge, dtype=float) for edge in edges],
                     np.asarray(shape, dtype=np.int64),
@@ -1681,7 +1730,7 @@ def _trajectory_powder_background_projection(
                 inverse,
                 direction[detector_index],
                 ei,
-                bounds,
+                detector_bounds(bounds, detector_index),
                 charge * solid[detector_index],
                 q_centers,
                 energy_centers,
@@ -1746,6 +1795,7 @@ def _powder_trajectory_normalization(
         ]
         with h5py.File(source_text, "r") as handle:
             workspace = handle[config["workspace_path"]]
+            _validate_q_convention(workspace)
             for dataset in source_datasets:
                 detector_norm, detector_mask = run_calibrations(group, dataset, load_detector_normalization, calibration_payloads)
                 index = int(dataset.metadata["mdevent_experiment_index"])
@@ -1773,9 +1823,7 @@ def _powder_trajectory_normalization(
                     * float(dataset.fit_weight)
                 )
                 incident_energy = trajectory_energies[dataset.id]
-                energy_bounds = np.asarray(
-                    experiment["logs/processed_histogram_bins/value"][()], dtype=float
-                )
+                energy_bounds = mdevent_energy_bounds(experiment, detector_ids.size)
                 payloads.append((theta, solid, incident_energy, energy_bounds, charge))
 
     trajectory_total = sum(
@@ -1826,17 +1874,13 @@ def _powder_trajectory_normalization(
             # Keep the compiled work bounded so GUI progress and cancellation
             # are serviced even for instruments with many detectors.
             detector_batch = 1_024
-            limits = np.asarray(
-                [[float(np.min(energy_bounds)), float(np.max(energy_bounds))]],
-                dtype=float,
-            )
             for start in range(0, active.size, detector_batch):
                 batch = active[start : start + detector_batch]
                 flat = _MDEVENT_NUMBA.run_powder_trajectory_normalization(
                     np.ascontiguousarray(theta[batch], dtype=float),
                     np.ascontiguousarray(solid[batch], dtype=float),
                     np.asarray([incident_energy], dtype=float),
-                    limits,
+                    detector_bounds(energy_bounds, batch)[None, ...],
                     np.asarray([charge], dtype=float),
                     np.asarray(edges[0], dtype=float),
                     np.asarray(edges[1], dtype=float),
@@ -1857,7 +1901,7 @@ def _powder_trajectory_normalization(
                 edges,
                 float(theta[detector_index]),
                 float(incident_energy),
-                energy_bounds,
+                detector_bounds(energy_bounds, detector_index),
                 charge * float(solid[detector_index]),
                 mantid_precision=mantid_precision,
             )

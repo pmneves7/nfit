@@ -456,9 +456,12 @@ exposure and represented primary source sensitivities. `FitDataset(...,
 likelihood="gaussian")` preserves the default independent Gaussian objective;
 positive standard errors are required. It rejects tracked shared observations
 rather than counting them as independent. `likelihood="gaussian_gls"` uses the
-represented covariance of a small selection, with a 128 MiB work budget. A
-singular covariance requires fitting primitive sources; deterministic constraints
-are not discarded through a pseudoinverse.
+represented covariance of a small selection, with a 128 MiB work budget. Before Cholesky whitening,
+nfit scales the covariance to correlation units and checks its numerical rank.
+For $n$ observations, the smallest eigenvalue must exceed the largest eigenvalue
+times $n$ times double-precision machine epsilon. If this test fails, fit the
+primitive sources. This preserves deterministic constraints even when two copies
+differ only by a unit conversion.
 
 `likelihood="poisson_deviance"` includes measured count zeros, but requires an
 explicit `PoissonCountModel(constant_weight=..., provenance=...).to_dict()` in

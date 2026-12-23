@@ -34,6 +34,9 @@ def test_parallel_reconstruction_keeps_events_counts_and_geometry(tmp_path, prec
         bank.create_dataset("event_id", data=[42, 999, 42, 42, 42, 42])
         bank.create_dataset("event_time_offset", data=[9000., 9000., 1., 10000., 11000., 12000.])
         handle.copy(bank, handle["entry"], name="bank2_events")
+        other_times = handle["entry/bank2_events/event_time_offset"]
+        other_times.attrs["units"] = "ns"
+        other_times[:] *= 1000.
     info = raw_dgs.inspect_raw_dgs_run(path)
     geometry = raw_dgs._detector_geometry(path)
     config = dict(event_precision_policy=precision, t0_override=0., bad_pulse_threshold=0.)

@@ -29,7 +29,7 @@ SYMMETRY_VARIANCE_POLICIES = (
     ("within_bin_covariance", "Correlated copies within each final bin"),
 )
 # Advance when existing DGS histograms must be recomputed under current defaults.
-DGS_REDUCTION_POLICY_VERSION = 4
+DGS_REDUCTION_POLICY_VERSION = 5
 HIGH_PRECISION_PROJECTION_VERSION = 1
 
 # Mantid v6.16 PhysicalConstants (SI units). Keep these coefficients distinct:

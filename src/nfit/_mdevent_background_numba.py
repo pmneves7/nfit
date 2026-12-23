@@ -111,8 +111,7 @@ def _map_transforms(
         transform_accepted = accepted[transform_index]
         excluded = exclusions[transform_index]
         inverse = inverses[transform_index]
-        low_energy = energy_bounds[transform_index, 0]
-        high_energy = energy_bounds[transform_index, 1]
+        limits = energy_bounds[transform_index]
         for event in range(lab.shape[0]):
             detector = detector_indices[event]
             energy = energies[event]
@@ -121,7 +120,8 @@ def _map_transforms(
                 continue
             if detector >= transform_accepted.size or not transform_accepted[detector]:
                 continue
-            if energy < low_energy or energy > high_energy:
+            window = limits if energy_bounds.ndim == 2 else limits[detector]
+            if energy < window[0] or energy > window[1]:
                 continue
             coordinate0 = (
                 lab[event, 0] * inverse[0, 0]
@@ -301,7 +301,9 @@ def accumulate_replayed_events(
         and lab.shape[1] == 3
         and energies.size == detector_indices.size == signal.size == source_variance.size == lab.shape[0]
         and inverses.shape == (transform_count, 3, 3)
-        and energy_bounds.shape == (transform_count, 2)
+        and (energy_bounds.shape == (transform_count, 2)
+             or (energy_bounds.ndim == 3 and energy_bounds.shape[::2] == (transform_count, 2)
+                 and all(len(flags) == energy_bounds.shape[1] for flags in accepted)))
         and weights.shape == (transform_count,)
         and len(accepted) == len(exclusions) == transform_count
         and shape.shape == (4,)

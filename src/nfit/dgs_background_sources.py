@@ -23,7 +23,7 @@ def raw_source(group):
 def prepared_raw_source(group, source):
     from . import raw_dgs as raw
     from .dgs_reduction_policy import resolved_dgs_reduction_policies
-    from .raw_dgs_cache import cached_reduction, reduction_signature
+    from .raw_dgs_cache import cached_normalization, cached_reduction, reduction_signature
     from .reduction_recipes import effective_reduction_config
 
     config = effective_reduction_config(group, source)
@@ -33,7 +33,7 @@ def prepared_raw_source(group, source):
         with cache.open() as archive:
             header = json.loads(str(archive["header_json"].item()))
             info = raw._run_info_from_cache({**header["run_info"], "path": source.metadata["source_file"]})
-            payload = {key: np.asarray(archive[key]) for key in ("detector_ids", "direction", "solid", "charge")}
+            payload = cached_normalization(archive)
             yield config, info, payload, archive, None, header.get("hyspec_preprocessing"), signature
     else:
         info = raw.inspect_raw_dgs_run(source.metadata["source_file"],
@@ -50,7 +50,7 @@ def prepared_raw_source(group, source):
         path = config.get("normalization_file")
         norm = raw.load_detector_normalization(path) if path else None
         mask = raw._combined_detector_mask(config)
-        payload = raw._run_normalization_payload(info, geometry, norm, mask, config)
+        payload = raw._run_normalization_payload(info, geometry, norm, mask, config, setup=setup)
         yield config, info, payload, None, raw._masked_detector_geometry(geometry, norm, mask), setup, signature
 
 
@@ -70,7 +70,7 @@ def trajectory_payloads(group, runs, inverse_basis, symmetry=None, *, reference_
             detectors.append((norm["detector_ids"], np.arccos(np.clip(direction[:, 2], -1., 1.)),
                               np.arctan2(direction[:, 1], direction[:, 0]), norm["solid"]))
             canonical = np.linalg.inv(2*np.pi*np.asarray(config["ub_matrix"])) @ raw_dgs._goniometer(info.omega, info.phi, info.chi).T
-            bounds = raw_dgs._energy_transfer_bounds(config, float(config.get("incident_energy_override") or info.incident_energy))
+            bounds = norm["energy_limits"]
             payloads.extend((inverse_basis[:3, :3].T @ operation @ canonical, ei, np.asarray(bounds),
                              float(norm["charge"])*run.fit_weight, len(detectors)-1)
                             for operation in _symmetry_matrices(symmetry))
@@ -94,10 +94,11 @@ def open_event_stream(group, source, *, rows):
     if not raw_source(group):
         import h5py
 
-        from .mdevent import _read_goniometer_matrix
+        from .mdevent import _read_goniometer_matrix, _validate_q_convention
         config = group.metadata["mdevent"]
         with h5py.File(source.metadata["source_file"], "r") as handle:
             workspace = handle[config["workspace_path"]]
+            _validate_q_convention(workspace)
             index = int(source.metadata["mdevent_experiment_index"])
             values = workspace["event_data/event_data"]
             yield _read_goniometer_matrix(workspace[f"experiment{index}"]), values.shape, values.dtype, (

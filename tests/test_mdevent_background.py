@@ -483,3 +483,23 @@ def test_per_run_inherited_masks_match_explicit_recipes_without_copying_sources(
     _assert_replay_results_equal(actual, expected)
     assert sample.datasets[0].masks == [restore_low]
     assert background.datasets[1].masks == [restore_low]
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_detector_energy_acceptance_survives_measured_replay(tmp_path, monkeypatch, compiled):
+    from nfit.background_profile_queries import replay_cached_background_slice_profile
+    from tests.test_mdevent import _windowed_mdevent
+
+    if not compiled:
+        monkeypatch.setattr(mdevent_background, "_REPLAY_NUMBA", None)
+    sample = _windowed_mdevent(tmp_path / "sample.nxs")
+    background = _windowed_mdevent(tmp_path / "background.nxs")
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(tmp_path / "background.nxs", "r+") as handle:
+        handle["MDEventWorkspace/experiment0/logs/MDNorm_low/value"][:] = [-1., -.75]
+    result = project_measured_background_mdevent(sample, background, _one_voxel(sample))
+    assert result.num_events.item() == 2
+    assert result.metadata["normalization_denominator"].item() == pytest.approx(1.25)
+    assert result.signal.item() == pytest.approx(2./1.25)
+    profile = replay_cached_background_slice_profile(result, axis=3)
+    assert profile.data.errors.item() == pytest.approx(np.sqrt(2.)/1.25)

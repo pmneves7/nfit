@@ -6,6 +6,8 @@ import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import numpy as np
+
 DEFAULT_TRAJECTORY_ENERGY_POLICY = "first_run"
 TRAJECTORY_ENERGY_POLICIES = (
     ("first_run", "First run Ei (Mantid MDNorm)"),
@@ -78,3 +80,61 @@ def trajectory_normalization_signature(config: Mapping[str, Any]) -> dict[str, A
             config.get("trajectory_energy_policy", DEFAULT_TRAJECTORY_ENERGY_POLICY)
         ),
     }
+
+
+def compact_energy_bounds(low, high):
+    """Return a common pair or per-detector pairs in meV. Empty windows have zero width."""
+    low, high = np.broadcast_arrays(low, high)
+    bounds = np.stack((low, np.maximum(low, high)), axis=-1)
+    if bounds.ndim == 2 and len(bounds) and np.all(bounds == bounds[0]):
+        return bounds[0].copy()
+    return bounds
+
+
+def detector_bounds(bounds, detector):
+    """Select the energy interval of one detector or a batch of detectors."""
+    return bounds if np.ndim(bounds) == 1 else bounds[detector]
+
+
+def trajectory_limits(windows, detector_count):
+    """Keep the fast common-window layout unless a run needs individual limits."""
+    if all(np.ndim(bounds) == 1 for bounds in windows):
+        return np.asarray(windows, float)
+    return np.stack([np.broadcast_to(bounds, (detector_count, 2)) for bounds in windows])
+
+
+def accepted_energies(energies, bounds, detector_ids, event_ids):
+    """Apply inclusive detector limits, excluding empty intervals and unknown detectors."""
+    if np.ndim(bounds) == 1:
+        return (bounds[0] < bounds[1]) & (energies >= bounds[0]) & (energies <= bounds[1])
+    order = np.argsort(detector_ids)
+    if not order.size:
+        return np.zeros(len(energies), bool)
+    index = order[np.minimum(np.searchsorted(detector_ids, event_ids, sorter=order), len(order)-1)]
+    low, high = bounds[index].T
+    return (detector_ids[index] == event_ids) & (low < high) & (energies >= low) & (energies <= high)
+
+
+def mdevent_energy_bounds(experiment, detector_count):
+    """Intersect the processed transfer range with unambiguous MDNorm spectrum logs."""
+    logs = experiment["logs"]
+    edges = np.asarray(logs["processed_histogram_bins/value"], float).ravel()
+    if edges.size < 2 or not np.isfinite(edges).all() or np.any(np.diff(edges) <= 0):
+        raise ValueError("Invalid processed_histogram_bins energy limits")
+    if "MDNorm_low" not in logs and "MDNorm_high" not in logs:
+        return edges[[0, -1]]
+    if not all(key + "/value" in logs for key in ("MDNorm_low", "MDNorm_high")):
+        raise ValueError("MDNorm_low and MDNorm_high must both be present")
+    low, high = (np.asarray(logs[key + "/value"], float).ravel()
+                 for key in ("MDNorm_low", "MDNorm_high"))
+    if (not low.size or low.shape != high.shape or not np.isfinite(low).all()
+            or not np.isfinite(high).all() or np.any(high < low)):
+        raise ValueError("Invalid MDNorm energy limits")
+    if np.all(low == low[0]) and np.all(high == high[0]):
+        return compact_energy_bounds(max(edges[0], low[0]), min(edges[-1], high[0]))
+    # No spectrum-to-detector lookup is available for grouped or reordered spectra.
+    indices = logs.get("MDNorm_spectra_index/value")
+    if (len(low) != detector_count or indices is None
+            or not np.array_equal(np.asarray(indices).ravel(), np.arange(detector_count))):
+        raise ValueError("Per-detector MDNorm limits require one ordered spectrum per detector")
+    return compact_energy_bounds(np.maximum(edges[0], low), np.minimum(edges[-1], high))

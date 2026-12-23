@@ -35,6 +35,8 @@ from .dgs_binning import (
 from .dgs_event_accumulation import accumulate_projected_dgs_events
 from .dgs_normalization import (
     DEFAULT_TRAJECTORY_ENERGY_POLICY,
+    detector_bounds,
+    trajectory_limits,
     validated_trajectory_energy_policy,
 )
 from .dgs_reduction_policy import (
@@ -72,6 +74,7 @@ from .pipeline import DatasetEntry, DatasetGroup
 from .raw_dgs_cache import (
     RAW_DGS_REDUCTION_VERSION,
     cache_event_chunks,
+    cached_normalization,
     cached_reduction,
     iter_cached_event_chunks,
     reduction_signature,
@@ -93,12 +96,16 @@ from .raw_dgs_geometry_precision import (
 from .raw_dgs_goniometer import GONIOMETER_AVERAGING_CONVENTION, sample_rotation
 from .raw_dgs_hyspec import (
     hyspec_default_detector_keep,
+    hyspec_energy_bounds,
     raw_hyspec_tof_keep,
     resolved_hyspec_preprocessing,
 )
 from .raw_dgs_monitors import (
     TOF_US_PER_M_SQRT_MEV,
+    UnsupportedTimeUnit,
     _mantid_getei_v2_peak,
+    read_tof_microseconds,
+    tof_microsecond_scale,
 )
 from .raw_dgs_monitors import (
     _mantid_getei_peak_region as _mantid_getei_peak_region,
@@ -588,10 +595,7 @@ def bin_raw_dgs_group(
                 header = json.loads(str(archive["header_json"].item()))
                 info = _run_info_from_cache({**header["run_info"], "path": str(source)})
                 hyspec_setup = header.get("hyspec_preprocessing")
-                normalization_payload = {
-                    key: np.asarray(archive[key])
-                    for key in ("detector_ids", "direction", "solid", "charge")
-                }
+                normalization_payload = cached_normalization(archive)
                 cache_hits += 1
             else:
                 calibration_key = (run_config.get("normalization_file"), run_config.get("mask_file"))
@@ -617,7 +621,7 @@ def bin_raw_dgs_group(
                         )
                 geometry = _detector_geometry(source, hyspec_preprocessing=hyspec_setup)
                 normalization_payload = _run_normalization_payload(
-                    info, geometry, detector_norm, detector_mask, run_config
+                    info, geometry, detector_norm, detector_mask, run_config, setup=hyspec_setup
                 )
                 cache_misses += 1
             run_infos_by_dataset_id[dataset.id] = info
@@ -896,8 +900,9 @@ def _inspect_configured_run(dataset, group):
         bad_pulse_threshold=config.get("bad_pulse_threshold", 95.0))
 
 
-def _run_normalization_payload(info, geometry, detector_norm, detector_mask, config):
-    direction = geometry.positions / np.linalg.norm(geometry.positions, axis=1)[:, None]
+def _run_normalization_payload(info, geometry, detector_norm, detector_mask, config, *, setup=None):
+    distances = np.linalg.norm(geometry.positions, axis=1)
+    direction = geometry.positions / distances[:, None]
     solid = (
         np.ones(geometry.detector_ids.size)
         if detector_norm is None else detector_norm.value_for_ids(geometry.detector_ids)
@@ -912,8 +917,13 @@ def _run_normalization_payload(info, geometry, detector_norm, detector_mask, con
         charge = _retained_proton_charge_uah(
             handle["entry"], float(config.get("bad_pulse_threshold", 95.0))
         )
+        ei = float(config.get("incident_energy_override") or info.incident_energy)
+        if setup is None and str(info.instrument_name).upper() == "HYSPEC":
+            setup = resolved_hyspec_preprocessing(handle["entry"], config, ei, instrument_name=info.instrument_name)
+    t0 = info.t0 if config.get("t0_override") is None else float(config["t0_override"])
+    limits = hyspec_energy_bounds(_energy_transfer_bounds(config, ei), setup, ei, t0, info.l1, distances)
     return {"detector_ids": geometry.detector_ids, "direction": direction,
-            "solid": solid, "charge": np.asarray(charge)}
+            "solid": solid, "charge": np.asarray(charge), "energy_limits": limits}
 
 
 def _iter_reduced_event_chunks(info, config, geometry, ei, energy_bounds, max_batch_bytes,
@@ -935,10 +945,11 @@ def _iter_reduced_event_chunks(info, config, geometry, ei, energy_bounds, max_ba
             pulse_keep = pulse_selection.bank_keep(bank)
             ids, tofs = bank["event_id"], bank["event_time_offset"]
             event_index = np.asarray(bank["event_index"], dtype=np.int64) if pulse_keep is not None else None
+            tof_scale = tof_microsecond_scale(tofs)
             for start in range(0, ids.shape[0], rows):
                 stop = min(start + rows, ids.shape[0])
                 event_ids = np.asarray(ids[start:stop], dtype=np.int64)
-                raw_tof = np.asarray(tofs[start:stop], dtype=float)
+                raw_tof = read_tof_microseconds(tofs, slice(start, stop), tof_scale)
                 event_tof = raw_tof - t0
                 indices, exponents, valid = geometry.event_indices_for_ids(
                     event_ids, mantid_precision=config.get("he3_detector_efficiency_correction", True),
@@ -1049,6 +1060,7 @@ def _trajectory_normalization(
             if energy_bounds_by_dataset_id is None
             else energy_bounds_by_dataset_id[dataset.id]
         )
+        energy_bounds = snapshot.get("energy_limits", energy_bounds)
         theta = np.arccos(np.clip(direction[:, 2], -1.0, 1.0))
         phi = np.arctan2(direction[:, 1], direction[:, 0])
         current_detector_payload = (snapshot["detector_ids"], theta, phi, solid)
@@ -1108,7 +1120,7 @@ def _trajectory_normalization(
                 theta, phi, solid,
                 np.asarray([item[0] for item in batch]),
                 np.asarray([item[1] for item in batch]),
-                np.asarray([item[2] for item in batch]),
+                trajectory_limits([item[2] for item in batch], theta.size),
                 np.asarray([item[3] for item in batch]),
                 *edge_arrays, shape_array, mantid_precision,
             )
@@ -1143,7 +1155,7 @@ def _trajectory_normalization(
     for inverse, ei, energy_bounds, charge, direction, solid in payloads:
         for index in np.flatnonzero(solid > 0.0):
             _accumulate_detector_trajectory(
-                result, edges, inverse, direction[index], ei, energy_bounds, charge * solid[index],
+                result, edges, inverse, direction[index], ei, tuple(detector_bounds(energy_bounds, index)), charge * solid[index],
                 mantid_precision=mantid_precision,
             )
             completed += 1
@@ -1190,7 +1202,7 @@ def _powder_trajectory_normalization(
         )
         direction, solid = snapshot["direction"], snapshot["solid"]
         charge = float(snapshot["charge"])
-        energy_bounds = energy_bounds_by_dataset_id[dataset.id]
+        energy_bounds = snapshot.get("energy_limits", energy_bounds_by_dataset_id[dataset.id])
         scattering_angles = np.arccos(np.clip(direction[:, 2], -1.0, 1.0))
         payloads.append(
             (incident_energy, energy_bounds, charge, scattering_angles, solid)
@@ -1246,7 +1258,7 @@ def _powder_trajectory_normalization(
                 edges,
                 float(scattering_angles[detector_index]),
                 incident_energy,
-                energy_bounds,
+                tuple(detector_bounds(energy_bounds, detector_index)),
                 charge * float(solid[detector_index]),
                 mantid_precision=mantid_precision,
             )
@@ -1752,7 +1764,8 @@ def _monitor_ei_t0(entry, energy_guess, *, diagnostics=None, variance_policy=DEF
             )
             if name is None:
                 continue
-            values = np.asarray(entry[f"{name}/event_time_offset"], dtype=float)
+            times = entry[f"{name}/event_time_offset"]
+            values = read_tof_microseconds(times, (), tof_microsecond_scale(times))
             if values.size:
                 source_to_monitor = np.linalg.norm(position - np.array([0.0, 0.0, source_z]))
                 monitor_data.append((name, values, float(source_to_monitor)))
@@ -1784,6 +1797,8 @@ def _monitor_ei_t0(entry, energy_guess, *, diagnostics=None, variance_policy=DEF
         t0 = left_time - left_distance * 1.0e6 / velocity
         diagnostics["source"] = "monitor_peak_calibration"
         return float(energy), float(t0)
+    except UnsupportedTimeUnit:
+        raise
     except (KeyError, TypeError, ValueError, ET.ParseError) as error:
         if has_monitor_data:
             return failed_calibration(str(error))

@@ -201,3 +201,23 @@ def test_compiled_fit_metadata_and_project_recipe_preserve_likelihood(tmp_path):
     replay_inputs,_ = fit_dataset_inputs(restored.data_groups[0])
     assert replay_inputs[0].metadata["fit_likelihood"] == "poisson_deviance"
     assert replay_inputs[0].data.measurement_payload is not None
+
+
+@pytest.mark.parametrize("ratio", [1., -3., 1.e-9])
+def test_gls_rank_is_independent_of_units_and_cholesky_roundoff(ratio):
+    # A shared signal and its rescaled copy have only one random direction.
+    points = shared_points()
+    for noise in [0., 1.e-18, 1.]:
+        dependencies = SourceDependencies(
+            shape=(2,), source_ids=("shared", "extra"), source_variances=np.array([126., noise]),
+            observation_indices=np.array([0, 1, 1]), source_indices=np.array([0, 0, 1]),
+            coefficients=np.array([1., ratio, ratio]))
+        data = points.with_updates(sigma=np.sqrt(dependencies.variances()),
+                                   source_dependencies=dependencies)
+        predictions = data.intensity - np.array([1., 2.*ratio])
+        if noise < 1.:
+            with pytest.raises(SourceReplayRequired, match="Singular"):
+                fit_measurement_residuals(data, predictions, "gaussian_gls")
+        else:
+            r = fit_measurement_residuals(data, predictions, "gaussian_gls")
+            np.testing.assert_allclose(r @ r, 1./126. + 1., rtol=1.e-6)

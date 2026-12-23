@@ -287,3 +287,28 @@ def _mantid_point_integral(x, y, lower, upper):
     return float(np.trapezoid(y[lo:hi + 1], x[lo:hi + 1])
                  + 0.5 * (x[lo] - xlo) * (y[lo] + ylo)
                  + 0.5 * (xhi - x[hi]) * (y[hi] + yhi))
+
+
+class UnsupportedTimeUnit(ValueError):
+    """A declared NeXus time unit cannot be interpreted as a flight time."""
+
+
+def tof_microsecond_scale(dataset):
+    """Convert detector and monitor time offsets to µs, including legacy SNS files."""
+    unit = np.asarray(dataset.attrs.get("units", "us")).item()
+    if isinstance(unit, bytes):
+        unit = unit.decode("utf-8")
+    unit = str(unit).strip().lower().replace("μ", "u").replace("µ", "u")
+    for symbol, name, scale in (("s", "second", 1e6), ("ms", "millisecond", 1e3),
+                                ("us", "microsecond", 1.), ("ns", "nanosecond", 1e-3)):
+        if unit in (symbol, name, name + "s", symbol.rstrip("s") + "sec"):
+            return scale
+    raise UnsupportedTimeUnit(f"Unsupported event_time_offset units {unit!r} at {dataset.name}")
+
+
+def read_tof_microseconds(dataset, selection, scale):
+    """Convert a NeXus block at read time, before passing it to reconstruction."""
+    times = np.asarray(dataset[selection], dtype=float)
+    if scale != 1.:
+        times *= scale
+    return times

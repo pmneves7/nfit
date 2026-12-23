@@ -31,6 +31,7 @@ from .dgs_background_sources import (
     sample_exposures,
     trajectory_payloads,
 )
+from .dgs_normalization import accepted_energies, compact_energy_bounds, trajectory_limits
 from .event_masks import reduce_masked_event_runs
 from .mdhisto import MDHistoChannel, MDHistoData
 from .pipeline import DatasetEntry, DatasetGroup, MaskSpec
@@ -268,12 +269,14 @@ def _replay_runs(
                     )
                 # Restrict exposure to the energy domain common to source and
                 # sample. Events outside it must be excluded as well.
-                common = np.array(
-                    [max(bounds[0], sample_bounds[0]), min(bounds[-1], sample_bounds[-1])]
+                common = compact_energy_bounds(
+                    np.maximum(bounds[..., 0], sample_bounds[..., 0]),
+                    np.minimum(bounds[..., 1], sample_bounds[..., 1]),
                 )
-                if common[1] <= common[0]:
+                overlap = common[..., 1] > common[..., 0]
+                if not np.any(overlap):
                     raise ValueError("sample and background have no common energy coverage")
-                valid_solid = np.where(sample_solid > 0, solid, 0.0)
+                valid_solid = np.where((sample_solid > 0) & overlap, solid, 0.0)
                 replay_detectors.append((ids, theta, phi, valid_solid))
                 replay_payloads.append(
                     (inverse, ei, common, charge * fraction, len(replay_detectors) - 1)
@@ -292,7 +295,9 @@ def _replay_runs(
         weights = np.asarray(fractions) * source.fit_weight * source.scale_factor
         if accelerated:
             inverses = np.ascontiguousarray([inverse for inverse, _ in transforms])
-            energy_bounds = np.ascontiguousarray([common for _, common in transforms])
+            energy_bounds = trajectory_limits([common for _, common in transforms], len(ids))
+            if energy_bounds.ndim == 3:
+                energy_bounds = energy_bounds[:, np.argsort(ids), :]
             sorted_ids = np.sort(ids)
             acceptance_cache = {}
             acceptance = []
@@ -372,7 +377,7 @@ def _replay_runs(
                         )
                     else:
                         _replay_numpy_block(
-                            block, lab, transforms, accepted_ids, excluded_bins,
+                            block, lab, transforms, accepted_ids, excluded_bins, ids,
                             edges, shape, weights, numerator, variance, events,
                         )
                 completed += len(raw)
@@ -432,7 +437,7 @@ def _replay_runs(
 
 
 def _replay_numpy_block(
-    block, lab, transforms, accepted_ids, excluded_bins,
+    block, lab, transforms, accepted_ids, excluded_bins, detector_ids,
     edges, shape, weights, numerator, variance, events,
 ):
     """Reference implementation used when the optional compiled backend is absent."""
@@ -444,8 +449,7 @@ def _replay_numpy_block(
         locations = mdevent._flat_bin_indices(coords, edges, shape)
         valid = (
             np.isin(block[:, 4].astype(np.int64), valid_ids)
-            & (block[:, 8] >= common[0])
-            & (block[:, 8] <= common[1])
+            & accepted_energies(block[:, 8], common, detector_ids, block[:, 4])
         )
         if excluded is not None:
             valid &= ~excluded[np.maximum(locations, 0)]

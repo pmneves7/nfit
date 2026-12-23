@@ -80,8 +80,11 @@ def accumulate_trajectory_normalization(
         if ei <= 0.0:
             continue
         ki = np.sqrt(ei * ENERGY_TO_K)
-        kfa = np.sqrt(max(ei - energy_limits[run, 0], 0.0) * ENERGY_TO_K)
-        kfb = np.sqrt(max(ei - energy_limits[run, 1], 0.0) * ENERGY_TO_K)
+        limits = energy_limits[run] if energy_limits.ndim == 2 else energy_limits[run, detector]
+        if limits[0] == limits[1]:
+            continue
+        kfa = np.sqrt(max(ei - limits[0], 0.0) * ENERGY_TO_K)
+        kfb = np.sqrt(max(ei - limits[1], 0.0) * ENERGY_TO_K)
         low_kf = min(kfa, kfb)
         high_kf = max(kfa, kfb)
         st = np.sin(theta[detector])
@@ -456,8 +459,11 @@ def trajectory_powder_background(
         if ei <= 0.0:
             continue
         ki = np.sqrt(ei * ENERGY_TO_K)
-        kfa = np.sqrt(max(ei - energy_limits[run, 0], 0.0) * ENERGY_TO_K)
-        kfb = np.sqrt(max(ei - energy_limits[run, 1], 0.0) * ENERGY_TO_K)
+        limits = energy_limits[run] if energy_limits.ndim == 2 else energy_limits[run, detector]
+        if limits[0] == limits[1]:
+            continue
+        kfa = np.sqrt(max(ei - limits[0], 0.0) * ENERGY_TO_K)
+        kfb = np.sqrt(max(ei - limits[1], 0.0) * ENERGY_TO_K)
         low_kf = min(kfa, kfb)
         high_kf = max(kfa, kfb)
         st = np.sin(theta[detector])
@@ -645,8 +651,11 @@ def powder_trajectory_normalization(
         if ei <= 0.0:
             continue
         ki = np.sqrt(ei * ENERGY_TO_K)
-        kfa = np.sqrt(max(ei - energy_limits[run, 0], 0.0) * ENERGY_TO_K)
-        kfb = np.sqrt(max(ei - energy_limits[run, 1], 0.0) * ENERGY_TO_K)
+        limits = energy_limits[run] if energy_limits.ndim == 2 else energy_limits[run, detector]
+        if limits[0] == limits[1]:
+            continue
+        kfa = np.sqrt(max(ei - limits[0], 0.0) * ENERGY_TO_K)
+        kfb = np.sqrt(max(ei - limits[1], 0.0) * ENERGY_TO_K)
         low_kf = min(kfa, kfb)
         high_kf = max(kfa, kfb)
         cosine = np.cos(theta[detector])

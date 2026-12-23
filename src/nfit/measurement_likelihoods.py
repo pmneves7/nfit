@@ -141,11 +141,21 @@ def gaussian_whitener(data, *, max_bytes=128 * 1024**2):
         rows = payload.observation_indices[positions]
         coefficients = payload.coefficients[positions]
         covariance[np.ix_(rows, rows)] += np.outer(coefficients, coefficients) * payload.source_variances[sources[start]]
+    # Cholesky alone can accept an exactly repeated row after roundoff.
+    # Test rank in correlation units so different signal scales are harmless.
+    scale = np.sqrt(np.diag(covariance))
+    if np.any(~np.isfinite(scale)) or np.any(scale <= 0):
+        raise SourceReplayRequired("Singular shared-source covariance requires fitting the primitive sources")
+    covariance /= scale[:, None]
+    covariance /= scale[None, :]
     try:
+        eigenvalues = np.linalg.eigvalsh(covariance)
+        if size and eigenvalues[0] <= size * np.finfo(float).eps * eigenvalues[-1]:
+            raise np.linalg.LinAlgError("Numerically rank-deficient correlation matrix")
         factor = np.linalg.cholesky(covariance)
     except np.linalg.LinAlgError as exc:
         raise SourceReplayRequired("Singular shared-source covariance requires fitting the primitive sources") from exc
-    return np.linalg.solve(factor, np.eye(size))
+    return np.linalg.solve(factor, np.eye(size)) / scale[None, :]
 
 
 def fit_measurement_residuals(data, predictions, likelihood, *, data_scale=1., whitener=None):

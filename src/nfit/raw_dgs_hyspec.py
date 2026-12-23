@@ -183,3 +183,20 @@ def rotated_hyspec_idf_xml(xml, offset_degrees):
         "val": repr(offset), "axis-x": "0", "axis-y": "1", "axis-z": "0",
     }))
     return ET.tostring(root)
+
+
+def hyspec_energy_bounds(bounds, setup, incident_energy, t0, l1, distances):
+    """Convert the recorded TOF gate to detector-specific energy transfer in meV."""
+    from .dgs_normalization import compact_energy_bounds
+    from .raw_dgs_monitors import TOF_US_PER_M_SQRT_MEV
+
+    if setup is None or not setup["tof_crop_enabled"]:
+        return np.asarray(bounds, float)
+    incident_time = TOF_US_PER_M_SQRT_MEV * l1 / math.sqrt(incident_energy)
+    lower, upper = np.asarray(setup["raw_tof_bounds_microseconds"]) - t0 - incident_time
+    if upper <= 0:
+        raise ValueError("HYSPEC TOF window ends before neutrons reach the sample")
+    flight = TOF_US_PER_M_SQRT_MEV * np.asarray(distances)
+    low = bounds[0] if lower <= 0 else np.maximum(bounds[0], incident_energy - (flight/lower)**2)
+    high = np.minimum(bounds[1], incident_energy - (flight/upper)**2)
+    return compact_energy_bounds(low, high)

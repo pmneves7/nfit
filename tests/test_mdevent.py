@@ -1550,3 +1550,63 @@ def test_mdevent_duplicate_task_pooling_preserves_full_histogram(
     np.testing.assert_allclose(actual.metadata["normalization_denominator"], reference.metadata["normalization_denominator"], rtol=1e-12, atol=0)
     np.testing.assert_allclose(actual.signal, reference.signal, rtol=1e-12, atol=0)
     np.testing.assert_allclose(actual.errors, reference.errors, rtol=1e-12, atol=0)
+
+
+def test_mdevent_refuses_opposite_q_convention_on_import_and_reload(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "events.nxs"
+    _write_mdevent(path)
+    group = mdevent_dataset_group(path)
+    with h5py.File(path, "r+") as handle:
+        handle["MDEventWorkspace"].attrs["QConvention"] = b"Crystallography"
+    with pytest.raises(ValueError, match="QConvention"):
+        inspect_mdevent_workspace(path)
+    with pytest.raises(ValueError, match="QConvention"):
+        bin_mdevent_group(group, lower=[-1]*4, upper=[1]*4, num_bins=[1]*4)
+
+
+def _windowed_mdevent(path):
+    h5py = pytest.importorskip("h5py")
+    _write_mdevent(path)
+    with h5py.File(path, "r+") as handle:
+        w = handle["MDEventWorkspace"]
+        w.attrs["QConvention"] = "Inelastic"
+        exp = w["experiment0"]
+        detectors = exp["instrument/physical_detectors"]
+        for key, values in (("detector_number", [20, 10]), ("polar_angle", [0., 0.]),
+                            ("azimuthal_angle", [0., 0.])):
+            del detectors[key]
+            detectors[key] = values
+        for name, values in (("MDNorm_low", [-.25, -2.]), ("MDNorm_high", [.25, 0.]),
+                             ("MDNorm_spectra_index", [0, 1])):
+            _log(exp["logs"], name, values)
+        del w["event_data/event_data"]
+        w["event_data/event_data"] = np.array([
+            [1., 1., 0, 0, det, 0., 0., 0., delta]
+            for det, delta in [(20, .125), (20, -.5), (10, -.5), (10, .125)]])
+    group = mdevent_dataset_group(path)
+    group.datasets = group.datasets[:1]
+    return group
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_detector_windows_filter_events_and_exposure(tmp_path, monkeypatch, compiled):
+    if not compiled:
+        monkeypatch.setattr(mdevent, "_MDEVENT_NUMBA", None)
+    group = _windowed_mdevent(tmp_path / "detectors.nxs")
+    hkl = bin_mdevent_group(group, lower=[-1]*4, upper=[1]*4, num_bins=[1, 1, 1, 2])
+    powder = bin_mdevent_powder_group(group, lower=[0., -1.], upper=[2., 1.], num_bins=[1, 2])
+    for data in (hkl, powder):
+        np.testing.assert_array_equal(data.num_events.ravel(), [1, 1])
+        np.testing.assert_allclose(data.metadata["normalization_denominator"].ravel(), [1.25, .25])
+        np.testing.assert_allclose(data.signal.ravel(), [.8, 4.])
+
+
+def test_ambiguous_mdnorm_mapping_is_rejected(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "detectors.nxs"
+    group = _windowed_mdevent(path)
+    with h5py.File(path, "r+") as handle:
+        handle["MDEventWorkspace/experiment0/logs/MDNorm_spectra_index/value"][:] = [2, 3]
+    with pytest.raises(ValueError, match="ordered spectrum"):
+        bin_mdevent_group(group, lower=[-1]*4, upper=[1]*4, num_bins=[1]*4)

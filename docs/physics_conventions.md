@@ -690,6 +690,25 @@ meV·s²/m² and 1000 converts the numerator in millimetres to metres and the
 result in seconds to microseconds. Accepted recorded TOFs span
 $t_{\mathrm{el}}\pm(10^6/120+470)$ µs, before subtracting $T_0$.
 
+For raw direct-geometry data, detector and monitor time offsets are converted to
+microseconds from declared seconds, milliseconds, microseconds or nanoseconds.
+Missing units use the legacy microsecond convention. Other units raise an error.
+With the HYSPEC crop enabled, each detector's flight distance and the effective
+time zero convert the recorded TOF gate to an accepted energy-transfer interval
+in meV. The overlap with the configured interval determines the detector exposure
+in both single-crystal and powder bins. A partially covered bin receives only the
+accepted trajectory length.
+
+For Mantid MDEvent input, use the Inelastic momentum convention (incident minus
+outgoing wavevector). Files without a convention attribute retain that historical
+default. Re-export files with an explicitly different convention before import.
+The processed energy interval is intersected with the recorded `MDNorm_low` and
+`MDNorm_high` limits in meV for event selection and exposure. Detector-dependent
+limits require a one-to-one ordered spectrum mapping. Measured background replay
+uses the common accepted range of sample and background for each detector.
+Preprocessed files without these limits rely on the processed histogram range.
+An event maximum cannot establish the original TOF gate.
+
 The additional Tank rotation about Y is
 $\delta\theta=\overline{\mathrm{psda}}(1-\overline{\mathrm{psr}}/4200)$,
 where `psda` is in degrees and `psr` in millimetres. These preprocessing log
